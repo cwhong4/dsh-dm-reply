@@ -1,0 +1,14 @@
+{
+  "scope": "fans",
+  "ownerUid": 0,
+  "ownerName": "主人",
+  "replyDm": true,
+  "replyAt": true,
+  "selfName": "我",
+  "selfAccount": "",
+  "persona": "",
+  "personaFiles": [],
+  "perMinute": 4,
+  "perHour": 30,
+  "replyCooldownMs": 4000
+}

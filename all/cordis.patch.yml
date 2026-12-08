@@ -1,0 +1,4 @@
+# 本插件自带的挂载声明（也可以不用包安装，直接跑 ./install.sh）
+- insert:
+    - id: dm-reply-all
+      name: dsh-dm-reply-all
