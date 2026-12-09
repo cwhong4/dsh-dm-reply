@@ -14,6 +14,27 @@
 
 第一次运行只建立基线，不会把历史消息全回一遍。同一条失败 3 次就放手。
 
+## 需要什么
+
+| 要什么 | 说明 |
+|---|---|
+| **DSH 本体** | 得能跑 `dsh --profile headless`——每次真要回一条，就起一次模型 |
+| **B 站凭证** | `$DSH_HOME/bili-duty/bili_credential.json`，四个字段：`sessdata` / `bili_jct` / `buvid3` / `dedeuserid` |
+| **别的插件** | 不需要，这一个就够 |
+
+凭证怎么取：浏览器登录 B 站 → F12 → Application → Cookies → `bilibili.com`，抄那四个值。`sessdata` 大概几个月过期，过期了重新抄。
+
+---
+
+## 一起装更好用的
+
+| 插件 | 管什么 |
+|---|---|
+| **本插件** | 收到私信 / 视频 @ 就回一句 |
+| [mood-dm-watch](https://github.com/cwhong4/mood-dm-watch) | 没人说话的时候，按心情主动找你（要先装 [dsh-feiyu-mood](https://github.com/Yuuyuko-uu/dsh-feiyu-mood)） |
+
+---
+
 ## 花多少钱
 
 | 项 | 数字 |
