@@ -18,6 +18,24 @@ B 站私信和评论区 @ 的自动回复，一份代码，三种回复范围。
 
 ---
 
+## 最省事的下载
+
+不想 clone 就直接下打包好的：
+
+| 想要 | 下载 |
+|---|---|
+| 只回指定的那个人 | [owner.zip](https://github.com/cwhong4/dsh-dm-reply/releases/download/v0.2.0/owner.zip) |
+| 只回关注你的粉丝 | [fans.zip](https://github.com/cwhong4/dsh-dm-reply/releases/download/v0.2.0/fans.zip) |
+| 谁都回 | [all.zip](https://github.com/cwhong4/dsh-dm-reply/releases/download/v0.2.0/all.zip) |
+
+解开，进目录跑 `bash install.sh`，改成你自己的配置，重启一次 DSH。
+
+> 同一时间**只装一个**，装两档的话同一条消息会被回两遍。
+
+全部版本在 [Releases](https://github.com/cwhong4/dsh-dm-reply/releases)。
+
+---
+
 ## 三个下载 / 安装入口
 
 | 模式 | 下载 | 一键装 |
