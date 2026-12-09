@@ -37,6 +37,9 @@ const DEFAULTS = {
   ownerName: '主人',           // scope=owner 时怎么称呼这个人
   workspace: '',               // dsh headless 的工作目录，留空=当前目录
   modelNote: '',               // 可选，只写进日志
+  watchVideo: true,            // 回 @ 之前先看视频和评论区（多两个免费 HTTP 请求）
+  memoryDir: '',               // 留空不写。填了就把看过的东西记进 <memoryDir>/日记/<日期>.md
+  videoLog: true,              // memoryDir 填了以后，是否额外记一份 看过的视频.jsonl
   officialMin: 844424930131000 // 官方通知号的 uid 都在这个量级
 }
 
@@ -241,6 +244,96 @@ async function replyComment(at, text) {
   return String(rpid)
 }
 
+
+// ---------- 回之前先看这条视频 ----------
+function mmss(sec) {
+  if (!sec) return ''
+  const m = Math.floor(sec / 60)
+  const sec2 = sec % 60
+  return `${m} 分 ${String(sec2).padStart(2, '0')} 秒`
+}
+
+async function videoContext(at) {
+  const aid = at.oid
+  const ref = at.uri || 'https://www.bilibili.com/'
+  let info = null
+  try {
+    const d = await api(`https://api.bilibili.com/x/web-interface/view?aid=${aid}`, { headers: { Referer: ref } })
+    if (d.code === 0 && d.data) {
+      info = {
+        bvid: d.data.bvid,
+        title: d.data.title,
+        owner: d.data.owner?.name || '',
+        tname: d.data.tname || '',
+        desc: String(d.data.desc || '').replace(/\s+/g, ' ').slice(0, 220),
+        duration: Number(d.data.duration) || 0,
+        views: Number(d.data.stat?.view) || 0,
+        danmaku: Number(d.data.stat?.danmaku) || 0,
+      }
+    } else log(`view 接口 code=${d.code}`)
+  } catch (e) { log('拉视频信息失败：' + e.message) }
+
+  let comments = []
+  try {
+    const d = await api(`https://api.bilibili.com/x/v2/reply?type=1&oid=${aid}&sort=2&ps=20&pn=1`, { headers: { Referer: ref } })
+    if (d.code === 0) {
+      comments = ((d.data || {}).replies || [])
+        .filter((x) => x && x.content && x.content.message)
+        .map((x) => ({ user: x.member?.uname || '', like: Number(x.like) || 0, text: String(x.content.message).replace(/\s+/g, ' ').slice(0, 90) }))
+        .slice(0, 8)
+    } else log(`评论区 code=${d.code} ${d.message || ''}`)
+  } catch (e) { log('拉评论失败：' + e.message) }
+
+  return { info, comments }
+}
+
+// ---------- 记进当天日记 ----------
+function todayPath() {
+  const d = new Date()
+  const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  return { ymd, file: join(cfg.memoryDir, '日记', `${ymd}.md`) }
+}
+
+function rememberVideo(at, vc, reply) {
+  if (!cfg.memoryDir) return
+  const v = vc.info || {}
+  const now = new Date()
+  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+  if (cfg.videoLog) {
+    try {
+      mkdirSync(cfg.memoryDir, { recursive: true })
+      appendFileSync(join(cfg.memoryDir, '看过的视频.jsonl'), JSON.stringify({
+        seenAt: now.toISOString(),
+        bvid: v.bvid || '',
+        title: v.title || at.title,
+        up: v.owner || '',
+        durationSec: v.duration || 0,
+        views: v.views || 0,
+        commentsSampled: vc.comments.slice(0, 6).map((c) => c.text),
+        from: at.nickname || String(at.who),
+        theySaid: at.text,
+        myReply: reply,
+      }) + '\n')
+    } catch (e) { log('记视频 jsonl 失败：' + e.message) }
+  }
+
+  const bits = [`## ${hhmm} 看了《${v.title || at.title}》`]
+  const meta = [v.owner ? `UP：${v.owner}` : '', v.duration ? mmss(v.duration) : '', v.views ? `${Math.round(v.views / 1000)}k 播放` : '']
+    .filter(Boolean).join('，')
+  if (meta) bits.push(meta + '。')
+  if (vc.comments.length) bits.push('评论区在说：' + vc.comments.slice(0, 4).map((c) => `「${c.text}」`).join(''))
+  bits.push(`${at.nickname || '有人'}在底下 @ 我：${at.text}`)
+  bits.push(`我回他：${reply}`)
+
+  const { ymd, file } = todayPath()
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    if (!existsSync(file)) writeFileSync(file, `# ${ymd}\n`)
+    appendFileSync(file, '\n' + bits.join('\n') + '\n')
+    log(`记进当天记忆 ${ymd}.md`)
+  } catch (e) { log('写当天记忆失败：' + e.message) }
+}
+
 // ---------- 谁算“可以被回” ----------
 let fansCache = { at: 0, set: new Set(), total: 0 }
 async function fansSet() {
@@ -352,10 +445,12 @@ function buildDmPrompt(who, name, newest, history) {
   ].join('\n')
 }
 
-function buildAtPrompt(at) {
+function buildAtPrompt(at, vc = { info: null, comments: [] }) {
   const { text } = getPersona()
   const isOwner = cfg.ownerUid && Number(at.who) === Number(cfg.ownerUid)
   const who = at.nickname || `UID${at.who}`
+  const v = vc.info || {}
+  const hot = (vc.comments || []).slice(0, 6)
   return [
     `你就是${cfg.selfName}，${ACCOUNT}。有人在视频评论区 @ 了你${isOwner ? '（是你熟的人）' : '（是个网友）'}。`,
     '',
@@ -363,13 +458,24 @@ function buildAtPrompt(at) {
     text,
     ...(isOwner ? [] : ['', ...STRANGER_RULES]),
     '',
-    `【视频】${at.title}`,
+    '【这条视频】',
+    `标题：${v.title || at.title}`,
+    v.owner ? `UP主：${v.owner}` : '',
+    v.duration ? `时长：${mmss(v.duration)}` : '',
+    v.desc ? `简介：${v.desc}` : '',
+    '',
+    '【评论区正在聊什么】（按热度，原话）',
+    ...(hot.length ? hot.map((c) => `· ${c.text}${c.like ? `（${c.like} 赞）` : ''}`) : ['（还没什么评论）']),
+    '',
     `【${who}说的话】${at.text}`,
     '',
-    '现在写一条评论回复。',
-    '要求：一两句，三十字上下；像随手评论，不像写作文；不用引号包住整段；不解释自己；不列小标题；不要 @ 任何人。',
-    '不要调用任何工具，不要读文件，不要思考，直接给正文。',
-  ].join('\n')
+    '先看一眼上面这些，再写你的回复。',
+    '要求：',
+    '- 接着这条视频和评论区的话头说，别自说自话；评论区里有梗、有用的话可以化用。',
+    '- 学评论区那些人怎么说话：短、具体、有画面，不像写作文，也不像观后感。',
+    '- 一两句，三十字上下；不用引号包住整段；不解释自己；不要 @ 任何人。',
+    '- 不要调用任何工具，不要读文件，不要思考，直接给正文。',
+  ].filter(Boolean).join('\n')
 }
 
 // ---------- 生成一句 ----------
@@ -566,10 +672,18 @@ async function tickAt() {
   log(`${newest.nickname || newest.who} 在视频里 @ 我：${newest.text.slice(0, 50)}（${newest.title.slice(0, 20)}）`)
   pushStatus({ busy: true, note: '在想评论区怎么回', lastAt: { text: newest.text, title: newest.title, ts: newest.ts } })
 
+  let vc = { info: null, comments: [] }
+  if (cfg.watchVideo) {
+    try {
+      vc = await videoContext(newest)
+      log(`先看了《${vc.info?.title || newest.title}》${vc.info?.duration ? '（' + mmss(vc.info.duration) + '）' : ''}，评论区 ${vc.comments.length} 条`)
+    } catch (e) { log('看视频失败：' + e.message) }
+  }
+
   let answer = ''
   let sid = ''
   try {
-    const r = await generate(buildAtPrompt(newest))
+    const r = await generate(buildAtPrompt(newest, vc))
     answer = r.text
     sid = r.sessionId
     addCost(r.usage)
@@ -599,6 +713,7 @@ async function tickAt() {
     if (seen.atTries) delete seen.atTries[newest.id]
     writeJSON(SEEN, seen)
     log(`评论区已回：${answer.slice(0, 60)} (rpid ${rpid})`)
+    rememberVideo(newest, vc, answer)
     pushStatus({ busy: false, note: '评论区回过一句', atCount: (readJSON(STATUS, {})?.atCount || 0) + 1 })
   } catch (e) {
     seen.atTries = seen.atTries || {}
