@@ -137,6 +137,48 @@ cd owner && ./install.sh
 
 ---
 
+## 需要什么
+
+### DSH 本体
+
+要能跑 `dsh --profile headless` —— 每次真要回一条，就会起一次模型。
+
+### B 站登录凭证
+
+私信和评论都要用它，放在 `$DSH_HOME/bili-duty/bili_credential.json`：
+
+```json
+{
+  "sessdata": "从浏览器 Cookie 里取",
+  "bili_jct": "同上",
+  "buvid3": "同上",
+  "dedeuserid": "你自己的 UID"
+}
+```
+
+也可以不写文件，用环境变量 `BILI_SESSDATA` / `BILI_JCT` / `DEDEUSERID`。
+
+取法：浏览器登录 B 站 → F12 → Application → Cookies → `bilibili.com`，抄这四个值。`sessdata` 有效期几个月，过期后重新抄一次。
+
+> 这个文件跟别的 B 站插件通用，装过任何一个 B 站插件的话多半已经有了。
+
+### 不需要装别的插件
+
+这个插件的依赖只有上面两样。**不用装 dsh-feiyu-mood**（那是「按心情说话」用的，见下面）。
+
+---
+
+## 一起装更好用的
+
+| 插件 | 管什么 | 下载 |
+|---|---|---|
+| **本插件** dsh-dm-reply | 收到私信 / 视频 @ 就回一句 | 就在这 |
+| [mood-dm-watch](https://github.com/cwhong4/mood-dm-watch) | 没人说话的时候，按心情主动找你 | [Releases](https://github.com/cwhong4/mood-dm-watch/releases) · 需要先装 [dsh-feiyu-mood](https://github.com/Yuuyuko-uu/dsh-feiyu-mood) |
+
+一个管「你来了我应声」，一个管「我忽然想找你」。
+
+---
+
 ## 共同注意
 
 - 需要 DSH 能跑 `dsh --profile headless`（真的会起一次模型），以及一份能发私信的 B 站凭证：`$DSH_HOME/bili-duty/bili_credential.json`，或环境变量 `BILI_SESSDATA` / `BILI_JCT` / `DEDEUSERID`
