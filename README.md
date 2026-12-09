@@ -18,9 +18,11 @@ B 站私信和评论区 @ 的自动回复，一份代码，三种回复范围。
 
 ---
 
-## 最省事的下载
+## 下载
 
-不想 clone 就直接下打包好的：
+两个版本都能直接下，**同一个账号只装一个**。
+
+### v0.2.0（推荐）── 回 @ 之前先看视频
 
 | 想要 | 下载 |
 |---|---|
@@ -28,9 +30,17 @@ B 站私信和评论区 @ 的自动回复，一份代码，三种回复范围。
 | 只回关注你的粉丝 | [fans.zip](https://github.com/cwhong4/dsh-dm-reply/releases/download/v0.2.0/fans.zip) |
 | 谁都回 | [all.zip](https://github.com/cwhong4/dsh-dm-reply/releases/download/v0.2.0/all.zip) |
 
-解开，进目录跑 `bash install.sh`，改成你自己的配置，重启一次 DSH。
+### v0.1.0 ── 首版
 
-> 同一时间**只装一个**，装两档的话同一条消息会被回两遍。
+| 想要 | 下载 |
+|---|---|
+| 只回指定的那个人 | [owner.zip](https://github.com/cwhong4/dsh-dm-reply/releases/download/v0.1.0/owner.zip) |
+| 只回关注你的粉丝 | [fans.zip](https://github.com/cwhong4/dsh-dm-reply/releases/download/v0.1.0/fans.zip) |
+| 谁都回 | [all.zip](https://github.com/cwhong4/dsh-dm-reply/releases/download/v0.1.0/all.zip) |
+
+**两版差别只有一处**：v0.2.0 回视频 @ 之前会先拉视频信息和评论区按热度前 8 条，学评论区怎么说话；还能把看过的记进当天日记。v0.1.0 只看视频标题。私信、限流、去重、记账、删会话这些全都一样。
+
+解开，进目录跑 `bash install.sh`，改成你自己的配置，重启一次 DSH。
 
 全部版本在 [Releases](https://github.com/cwhong4/dsh-dm-reply/releases)。
 
