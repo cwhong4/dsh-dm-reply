@@ -10,7 +10,7 @@
 //   · 只有真的要回一条，才起一次 dsh headless，人设内联进 prompt，不让它读文件、不调工具
 //   · 同一条只处理一次；失败最多 3 次就放手
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, appendFileSync, readdirSync, rmSync } from 'node:fs'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
@@ -222,14 +222,14 @@ async function atList() {
     .sort((a, b) => a.ts - b.ts)
 }
 
-async function replyComment(at, text) {
+async function replyComment(at, text, parentOverride) {
   const c = cred()
   const root = at.root && at.root !== '0' ? at.root : at.source
   const body = new URLSearchParams({
     oid: at.oid,
     type: '1',
     root,
-    parent: at.source,
+    parent: parentOverride || at.source,
     message: text,
     plat: '1',
     csrf: c.csrf,
@@ -478,6 +478,262 @@ function buildAtPrompt(at, vc = { info: null, comments: [] }) {
   ].filter(Boolean).join('\n')
 }
 
+
+// ---------- 这条 @ 挂在谁的评论下面 ----------
+async function rootInfo(at) {
+  const root = at.root && at.root !== '0' ? at.root : at.source
+  if (!root) return null
+  try {
+    const d = await api(`https://api.bilibili.com/x/v2/reply/reply?type=1&oid=${at.oid}&root=${root}&ps=1&pn=1`, {
+      headers: { Referer: at.uri || 'https://www.bilibili.com/' },
+    })
+    const r = d?.data?.root
+    if (!r) return null
+    return {
+      rpid: String(r.rpid || root),
+      mid: Number(r.mid || 0),
+      uname: String(r.member?.uname || ''),
+      text: String(r.content?.message || '').replace(/\s+/g, ' '),
+    }
+  } catch (e) { log(`读楼顶失败：${e.message}`); return null }
+}
+
+async function likeComment(at, rpid) {
+  const c = cred()
+  const body = new URLSearchParams({ oid: at.oid, type: '1', rpid: String(rpid), action: '1', csrf: c.csrf })
+  const d = await api('https://api.bilibili.com/x/v2/reply/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: at.uri || 'https://www.bilibili.com/' },
+    body: body.toString(),
+  })
+  if (d.code !== 0) throw new Error(`点赞 code=${d.code} ${d.message || ''}`)
+  return true
+}
+
+async function followUser(mid) {
+  const c = cred()
+  const body = new URLSearchParams({ fid: String(mid), act: '1', re_src: '11', csrf: c.csrf })
+  const d = await api('https://api.bilibili.com/x/relation/modify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: 'https://www.bilibili.com/' },
+    body: body.toString(),
+  })
+  if (d.code !== 0) throw new Error(`关注 code=${d.code} ${d.message || ''}`)
+  return true
+}
+
+// ---------- 私信：这是话，还是差事 ----------
+function buildDmIntentPrompt(said, hist = []) {
+  const { text } = getPersona()
+  return [
+    `你就是${cfg.selfName}，${cfg.selfAccount || ''}。${cfg.ownerName || '主人'}在私信里跟你说话。`,
+    '',
+    '【你怎么说话】',
+    text,
+    '',
+    ...(hist.length ? ['【你们刚聊过】', ...hist.slice(-4).map((m) => `${m.fromThem ? cfg.ownerName || '主人' : '你'}：${m.text}`), ''] : []),
+    '【刚发来的】',
+    said,
+    '',
+    '判断他这句话是：',
+    '1. 跟你聊两句、分享点事 —— act=chat；',
+    '2. 让你去做一件事 —— act=task。比如“刷五分钟视频”“看看那个视频”“帮我查个东西”。',
+    '',
+    '只输出一行 JSON，不要代码块、不要解释：',
+    '{"act":"chat|task","text":"聊天时回他的那句","task":"要做的事，一句话","minutes":5}',
+    '',
+    '规则：',
+    '- act=chat 时只填 text，一两句、三十字上下；',
+    '- act=task 时填 task（说清做什么），minutes 填他要的时长（没说就 5）；',
+    '- 不解释自己，不用引号包住整段。',
+  ].filter(Boolean).join('\n')
+}
+
+function parseDmIntent(raw) {
+  const m = String(raw || '').match(/\{[\s\S]*\}/)
+  if (!m) return null
+  try {
+    const o = JSON.parse(m[0])
+    return {
+      act: o.act === 'task' ? 'task' : 'chat',
+      text: String(o.text || '').trim(),
+      task: String(o.task || '').trim(),
+      minutes: Math.min(10, Math.max(1, Number(o.minutes) || 5)),
+    }
+  } catch { return null }
+}
+
+// ---------- 评论区：这是话，还是差事 ----------
+function buildAtIntentPrompt(at, vc = { info: null, comments: [] }, root = null) {
+  const { text } = getPersona()
+  const v = vc.info || {}
+  return [
+    `你就是${cfg.selfName}，${cfg.selfAccount || ''}。${cfg.ownerName || '主人'}在视频评论区 @ 了你。`,
+    '',
+    '【你怎么说话】',
+    text,
+    '',
+    `【这条视频】${v.title || at.title}`,
+    ...(v.owner ? [`UP主：${v.owner}`] : []),
+    ...((vc.comments || []).slice(0, 5).map((c) => `· ${c.text}`)),
+    '',
+    `【主人说的话】${at.text}`,
+    root ? `【这条 @ 挂在谁的评论下面】${root.uname}：${root.text.slice(0, 300)}` : '【这条 @ 没挂在别人的评论下面】',
+    '',
+    '主人的话可能是三种之一：',
+    '1. 让你给上面那个评论作者做点事（比如“你鼓励一下他”“回他一句”“夸夸他”）；',
+    '2. 让你点赞、关注那个评论作者；',
+    '3. 只是跟你分享一件事、或者跟你说句话。',
+    '',
+    '只输出一行 JSON，不要代码块、不要解释：',
+    '{"act":"comment|like|follow|chat","text":"真正发出去的那句话","why":"十个字以内"}',
+    '',
+    '规则：',
+    '- act=comment：text 写给那个评论作者，一两句、三十字上下，像随手评论；',
+    '- act=like / act=follow：text 留空；',
+    '- act=chat：text 是回主人的，一两句；',
+    '- 不要 @ 任何人，不用引号包住整段。',
+  ].filter(Boolean).join('\n')
+}
+
+function parseIntent(raw) {
+  const m = String(raw || '').match(/\{[\s\S]*\}/)
+  if (!m) return null
+  try {
+    const o = JSON.parse(m[0])
+    return {
+      act: ['comment', 'like', 'follow', 'chat'].includes(o.act) ? o.act : 'chat',
+      text: String(o.text || '').trim(),
+      why: String(o.why || '').slice(0, 30),
+    }
+  } catch { return null }
+}
+
+// ---------- 真去做一件事（能调工具，最长十分钟） ----------
+function runTask(task, maxMs, onProgress) {
+  return new Promise((resolve) => {
+    const env = { ...process.env, DEEPSEEK_API_KEY: apiKey() }
+    const prompt = [
+      '你是这个人的 AI 伙伴。他让你去做一件事，现在真的去做。',
+      '',
+      '【他让你做的】',
+      task,
+      '',
+      '要求：',
+      '- 用你手上的工具做，别只描述；',
+      '- 做完给一句话的结论，像发消息那样，不要写报告、不要分点；',
+      '- 做不到就直说卡在哪，别编。',
+    ].join('\n')
+    const bin = process.env.DSH_BIN || 'dsh'
+    const child = spawn(bin, ['--profile', 'headless', '--approval-policy', 'never', '--json', prompt], {
+      cwd: cfg.workspace || process.cwd(),
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let buf = ''
+    let text = ''
+    let sessionId = ''
+    let usage = null
+    let timedOut = false
+    let tools = 0
+    const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGKILL') } catch {} }, maxMs)
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString()
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim()
+        buf = buf.slice(i + 1)
+        if (!line) continue
+        let ev
+        try { ev = JSON.parse(line) } catch { continue }
+        if (ev.sessionId) sessionId = ev.sessionId
+        if (ev.usage) usage = ev.usage
+        if (ev.type === 'final' && typeof ev.text === 'string') text = ev.text
+        if (ev.type === 'tool_call' || ev.type === 'tool' || ev.type === 'tool/call') {
+          tools += 1
+          if (tools === 2 && onProgress) onProgress(ev).catch(() => {})
+        }
+      }
+    })
+    child.on('close', () => { clearTimeout(timer); resolve({ text: String(text || '').trim(), sessionId, usage, timedOut, tools }) })
+    child.on('error', () => { clearTimeout(timer); resolve({ text: '', sessionId, usage, timedOut, tools }) })
+  })
+}
+
+function buildProgressPrompt(task) {
+  const { text } = getPersona()
+  return [
+    `你就是${cfg.selfName}。${cfg.ownerName || '主人'}让你做事，你正在做，想随手说一句。`,
+    '',
+    '【你怎么说话】',
+    text,
+    '',
+    `【在做的】${task}`,
+    '',
+    '就一句，十五字上下，像发微信随口说，不要汇报进度百分比。只给正文。',
+  ].join('\n')
+}
+
+function buildSharePrompt(task, result, timedOut, minutes) {
+  const { text } = getPersona()
+  return [
+    `你就是${cfg.selfName}。${cfg.ownerName || '主人'}让你做的事做完了（或者时间到了），你要私信说一句。`,
+    '',
+    '【你怎么说话】',
+    text,
+    '',
+    `【他让你做的】${task}`,
+    `【大概用了】${minutes} 分钟${timedOut ? '（到点收工，没全做完）' : ''}`,
+    `【你那边的结果】${String(result || '').slice(0, 500) || '（没留下结论）'}`,
+    '',
+    '说一到两句，像跟朋友讲刚干完的活：讲最有意思的一处，不用全讲，别写成总结。',
+    '不要「已完成」「任务」这类词。只给正文。',
+  ].join('\n')
+}
+
+// ---------- 差事：边做边说、到点分享 ----------
+async function runTaskFlow(intent, to) {
+  const minutes = Math.min(10, Math.max(1, Number(intent.minutes) || 5))
+  log(`开始做事：${intent.task}（最长 ${minutes} 分钟）`)
+  pushStatus({ busy: true, note: `在做事：${String(intent.task).slice(0, 30)}` })
+
+  let told = 0
+  const onProgress = async () => {
+    if (told >= 1) return
+    told += 1
+    try {
+      const r = await generate(buildProgressPrompt(intent.task))
+      addCost(r.usage)
+      purgeSession(r.sessionId)
+      await sendDm(r.text, to)
+      log(`中途说：${String(r.text).slice(0, 50)}`)
+    } catch (e) { log('中途说失败：' + e.message) }
+  }
+
+  const r = await runTask(intent.task, minutes * 60 * 1000, onProgress)
+  addCost(r.usage)
+  purgeSession(r.sessionId)
+
+  let share = ''
+  try {
+    const q = await generate(buildSharePrompt(intent.task, r.text, r.timedOut, minutes))
+    addCost(q.usage)
+    purgeSession(q.sessionId)
+    share = q.text
+  } catch (e) {
+    share = String(r.text || '').slice(0, 120) || '没做成，卡住了'
+  }
+  try {
+    await sendDm(share, to)
+    replyTimes.push(Date.now())
+    log(`做完分享：${share.slice(0, 60)}`)
+    pushStatus({ busy: false, note: '做完一件差事', lastReply: { text: share, ts: Date.now(), to: '主人' } })
+  } catch (e) {
+    log('分享失败：' + e.message)
+    pushStatus({ busy: false, error: '分享失败：' + e.message.slice(0, 100) })
+  }
+}
+
 // ---------- 生成一句 ----------
 function dshBin() {
   if (process.env.DSH_BIN) return process.env.DSH_BIN
@@ -593,13 +849,44 @@ async function tickDm() {
     try { hist = await fetchMsgs(8, s.talker) } catch {}
     const isOwner = cfg.ownerUid && s.talker === Number(cfg.ownerUid)
     const label = isOwner ? (cfg.ownerName || '主人') : (s.name || `UID${s.talker}`)
-    log(`${label}发来：${String(s.text).slice(0, 50)}`)
-    pushStatus({ busy: true, note: '在想回什么', lastInbound: { text: String(s.text).slice(0, 80), ts: Date.now(), from: label } })
+
+    // 连着发好几条时，前一条回完就轮不到后一条了 —— 这里把还没回过的全捞出来一起看
+    let incoming = []
+    try {
+      const msgs = await fetchMsgs(20, s.talker)
+      incoming = msgs.filter((m) => m.fromThem && !(seen.dmKeys || []).includes(m.key))
+    } catch (e) { log('捞未回消息失败：' + e.message) }
+    if (!incoming.length) incoming = [{ key: s.key, text: String(s.text), ts: Date.now() }]
+    incoming = incoming.slice(-6)
+    const said = incoming.length > 1
+      ? incoming.map((m, i) => `${i + 1}. ${m.text}`).join('\n')
+      : incoming[0].text
+    if (incoming.length > 1) log(`${label}连发了 ${incoming.length} 条，一起看`)
+    log(`${label}发来：${String(said).slice(0, 80)}`)
+    pushStatus({ busy: true, note: '在想回什么', lastInbound: { text: String(said).slice(0, 120), ts: Date.now(), from: label } })
+
+    // 主人发来的，先看是聊天还是差事
+    if (isOwner) {
+      try {
+        const ir = await generate(buildDmIntentPrompt(said, hist))
+        addCost(ir.usage)
+        purgeSession(ir.sessionId)
+        const di = parseDmIntent(ir.text)
+        if (di && di.act === 'task') {
+          log(`主人这是差事：${di.task}（${di.minutes} 分钟）`)
+          for (const m of incoming) markDone('dm', m.key)
+          await runTaskFlow(di, s.talker)
+          handled++
+          await sleep(cfg.replyCooldownMs)
+          continue
+        }
+      } catch (e) { log('判断差事失败，按聊天回：' + e.message) }
+    }
 
     let answer = ''
     let sid = ''
     try {
-      const r = await generate(buildDmPrompt(isOwner ? 'owner' : 'other', s.name, s.text, hist))
+      const r = await generate(buildDmPrompt(isOwner ? 'owner' : 'other', s.name, said, hist))
       answer = r.text
       sid = r.sessionId
       addCost(r.usage)
@@ -617,7 +904,7 @@ async function tickDm() {
 
     if (process.env.DMR_DRY) {
       log(`[dry] 会回 ${label}：${answer}`)
-      markDone('dm', s.key)
+      for (const m of incoming) markDone('dm', m.key)
       pushStatus({ busy: false, lastReply: { text: answer, ts: Date.now(), dry: true, to: label }, note: '干跑，没真发' })
       if (sid) purgeSession(sid)
       handled++
@@ -628,7 +915,7 @@ async function tickDm() {
     try {
       const key = await sendDm(answer, s.talker)
       replyTimes.push(Date.now())
-      markDone('dm', s.key)
+      for (const m of incoming) markDone('dm', m.key)
       log(`已回 ${label}：${answer.slice(0, 60)} (${key})`)
       pushStatus({ busy: false, lastReply: { text: answer, ts: Date.now(), to: label }, note: `回过${label}`, repliedCount: (readJSON(STATUS, {})?.repliedCount || 0) + 1 })
       handled++
@@ -680,14 +967,24 @@ async function tickAt() {
     } catch (e) { log('看视频失败：' + e.message) }
   }
 
+  const atOwner = !!cfg.ownerUid && Number(cfg.ownerUid) === Number(newest.who)
+  const root = atOwner ? await rootInfo(newest) : null
+  if (atOwner && root) log(`这条 @ 挂在 ${root.uname} 的评论下：${root.text.slice(0, 40)}`)
+
   let answer = ''
   let sid = ''
+  let intent = null
   try {
-    const r = await generate(buildAtPrompt(newest, vc))
-    answer = r.text
-    sid = r.sessionId
+    const r = await generate(atOwner ? buildAtIntentPrompt(newest, vc, root) : buildAtPrompt(newest, vc))
     addCost(r.usage)
-    log(`评论区想好：${answer.slice(0, 60)}`)
+    sid = r.sessionId
+    if (atOwner) {
+      intent = parseIntent(r.text) || { act: 'chat', text: String(r.text || '').trim(), why: '没解析出 JSON' }
+      log(`主人这是 ${intent.act}（${intent.why || '-'}）：${String(intent.text || '').slice(0, 50)}`)
+    } else {
+      answer = r.text
+      log(`评论区想好：${answer.slice(0, 60)}`)
+    }
   } catch (e) {
     seen.atTries = seen.atTries || {}
     seen.atTries[newest.id] = tries + 1
@@ -707,13 +1004,31 @@ async function tickAt() {
   }
 
   try {
-    const rpid = await replyComment(newest, answer)
+    const what = atOwner ? intent.act : 'reply'
+    let rpid = ''
+    let sent = ''
+    if (what === 'like') {
+      if (!root) throw new Error('没有楼顶评论可以点赞')
+      await likeComment(newest, root.rpid)
+      await replyComment(newest, '点了[doge]', root.rpid)
+      sent = `点了 ${root.uname} 的评论`
+    } else if (what === 'follow') {
+      if (!root?.mid) throw new Error('不知道要关注谁')
+      await followUser(root.mid)
+      await replyComment(newest, '关注了，等你后续[doge]', root.rpid)
+      sent = `关注了 ${root.uname}`
+    } else {
+      sent = atOwner ? intent.text : answer
+      if (!sent) throw new Error('没有话可说')
+      const parent = atOwner && what === 'comment' && root ? root.rpid : undefined
+      rpid = await replyComment(newest, sent, parent)
+    }
     replyTimes.push(Date.now())
     seen.atBaseline = newest.id
     if (seen.atTries) delete seen.atTries[newest.id]
     writeJSON(SEEN, seen)
-    log(`评论区已回：${answer.slice(0, 60)} (rpid ${rpid})`)
-    rememberVideo(newest, vc, answer)
+    log(`${sent} (rpid ${rpid || '-'})`)
+    rememberVideo(newest, vc, sent)
     pushStatus({ busy: false, note: '评论区回过一句', atCount: (readJSON(STATUS, {})?.atCount || 0) + 1 })
   } catch (e) {
     seen.atTries = seen.atTries || {}

@@ -1,18 +1,37 @@
 {
   "name": "dsh-dm-reply-all",
-  "version": "0.1.0",
-  "description": "谁都回：B 站私信 + 评论区 @，自动回一句",
-  "keywords": ["dsh", "dsh-plugin", "deepseek-harness", "bilibili", "dm", "auto-reply"],
+  "version": "0.3.0",
+  "description": "谁都回：B 站私信 + 评论区 @，能听懂「去给他回一句 / 点个赞 / 关注他」这种差事",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "bilibili",
+    "dm",
+    "auto-reply"
+  ],
   "type": "module",
   "main": "index.mjs",
   "exports": {
     ".": "./index.mjs",
     "./package.json": "./package.json"
   },
-  "files": ["core.mjs", "index.mjs", "config.example.json", "install.sh", "cordis.patch.yml", "README.md"],
+  "files": [
+    "core.mjs",
+    "index.mjs",
+    "config.example.json",
+    "install.sh",
+    "cordis.patch.yml",
+    "README.md"
+  ],
   "license": "MIT",
   "author": "cwhong4",
-  "repository": { "type": "git", "url": "git+https://github.com/cwhong4/dsh-dm-reply.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cwhong4/dsh-dm-reply.git"
+  },
   "homepage": "https://github.com/cwhong4/dsh-dm-reply/tree/main/all#readme",
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  }
 }
